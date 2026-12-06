@@ -1,0 +1,8 @@
+node_modules
+dist
+data
+public/uploads
+.git
+.env
+*.log
+DEPLOY.md
