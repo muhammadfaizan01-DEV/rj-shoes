@@ -1,8 +1,7 @@
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { createClient, type ResultSet } from '@libsql/client/http';
 import { hashPassword } from './auth.js';
-import { DATA_DIR } from './paths.js';
+import { DATA_DIR, ensureStorageDirs } from './paths.js';
 
 export type SqlParam = string | number | null;
 
@@ -90,7 +89,9 @@ function createTursoAdapter(rawUrl: string, authToken?: string): DbAdapter {
   };
 }
 
-function createLocalSqliteAdapter(): DbAdapter {
+async function createLocalSqliteAdapter(): Promise<DbAdapter> {
+  ensureStorageDirs();
+  const { DatabaseSync } = await import('node:sqlite');
   const dbPath = path.join(DATA_DIR, 'rj-shoes.db');
   const sqlite = new DatabaseSync(dbPath);
   sqlite.exec(`
@@ -152,10 +153,52 @@ function createLocalSqliteAdapter(): DbAdapter {
   };
 }
 
-const tursoUrl = process.env.TURSO_DATABASE_URL?.trim();
-export const db: DbAdapter = tursoUrl
-  ? createTursoAdapter(tursoUrl, process.env.TURSO_AUTH_TOKEN)
-  : createLocalSqliteAdapter();
+let activeAdapter: DbAdapter | null = null;
+let adapterPromise: Promise<DbAdapter> | null = null;
+
+async function getAdapter(): Promise<DbAdapter> {
+  if (activeAdapter) return activeAdapter;
+  if (!adapterPromise) {
+    adapterPromise = (async () => {
+      const tursoUrl = process.env.TURSO_DATABASE_URL?.trim();
+      const adapter = tursoUrl
+        ? createTursoAdapter(tursoUrl, process.env.TURSO_AUTH_TOKEN)
+        : await createLocalSqliteAdapter();
+      activeAdapter = adapter;
+      return adapter;
+    })().catch((err) => {
+      adapterPromise = null;
+      throw err;
+    });
+  }
+  return adapterPromise;
+}
+
+export const db: DbAdapter = {
+  get mode(): 'turso' | 'sqlite' {
+    return process.env.TURSO_DATABASE_URL?.trim() ? 'turso' : 'sqlite';
+  },
+  async get<T = Record<string, unknown>>(sql: string, params?: SqlParam[]): Promise<T | undefined> {
+    return (await getAdapter()).get<T>(sql, params);
+  },
+  async all<T = Record<string, unknown>>(sql: string, params?: SqlParam[]): Promise<T[]> {
+    return (await getAdapter()).all<T>(sql, params);
+  },
+  async run(sql: string, params?: SqlParam[]): Promise<RunResult> {
+    return (await getAdapter()).run(sql, params);
+  },
+  async exec(sql: string): Promise<void> {
+    return (await getAdapter()).exec(sql);
+  },
+  async transaction<T>(fn: (tx: DbQueryExecutor) => Promise<T>): Promise<T> {
+    return (await getAdapter()).transaction(fn);
+  },
+  close(): void {
+    activeAdapter?.close();
+    activeAdapter = null;
+    adapterPromise = null;
+  },
+};
 
 export async function initSchema(): Promise<void> {
   await db.exec(`
@@ -749,4 +792,16 @@ export async function seedDatabase(): Promise<void> {
 export async function initDatabase(): Promise<void> {
   await initSchema();
   await seedDatabase();
+}
+
+let initPromise: Promise<void> | null = null;
+
+export function ensureDatabaseReady(): Promise<void> {
+  if (!initPromise) {
+    initPromise = initDatabase().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+  }
+  return initPromise;
 }

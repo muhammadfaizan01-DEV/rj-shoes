@@ -27,17 +27,21 @@ function getSessionSecret(): string {
     cachedSecret = process.env.SESSION_SECRET;
     return cachedSecret;
   }
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const secretFile = path.join(DATA_DIR, '.session_secret');
-  if (fs.existsSync(secretFile)) {
-    const existing = fs.readFileSync(secretFile, 'utf8').trim();
-    if (existing.length >= 32) {
-      cachedSecret = existing;
-      return cachedSecret;
-    }
-  }
   const generated = crypto.randomBytes(48).toString('hex');
-  fs.writeFileSync(secretFile, generated, 'utf8');
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const secretFile = path.join(DATA_DIR, '.session_secret');
+    if (fs.existsSync(secretFile)) {
+      const existing = fs.readFileSync(secretFile, 'utf8').trim();
+      if (existing.length >= 32) {
+        cachedSecret = existing;
+        return cachedSecret;
+      }
+    }
+    fs.writeFileSync(secretFile, generated, 'utf8');
+  } catch {
+    // Serverless environments with read-only filesystems fall back to in-memory secret
+  }
   cachedSecret = generated;
   return cachedSecret;
 }
